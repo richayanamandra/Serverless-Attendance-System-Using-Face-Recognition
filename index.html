@@ -1,0 +1,146 @@
+<!DOCTYPE html> 
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Visitor Attendance</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #f5f5f5;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-direction: column;
+      min-height: 100vh;
+      margin: 0;
+    }
+
+    h2 {
+      color: #333;
+      margin-bottom: 20px;
+    }
+
+    video {
+      border: 2px solid #4CAF50;
+      border-radius: 8px;
+      margin-bottom: 15px;
+    }
+
+    button {
+      padding: 10px 20px;
+      font-size: 16px;
+      background-color: #4CAF50;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 15px;
+    }
+
+    button:hover {
+      background-color: #45a049;
+    }
+
+    #status {
+      font-size: large;
+      font-weight: bold;
+      color: #333;
+      margin-bottom: 10px;
+      text-align: center;
+    }
+
+    #feedback {
+      background-color: #fff;
+      padding: 10px 15px;
+      border-radius: 6px;
+      border: 1px solid #ddd;
+      width: 320px;
+      text-align: center;
+      word-wrap: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h2>Serverless Attendance using Face Recognition</h2>
+
+  <!-- Webcam preview -->
+  <video id="video" width="320" height="240" autoplay></video>
+  <br>
+  <button onclick="captureAndUpload()">Capture & Mark Attendance</button>
+
+  <p id="status"></p>
+  <div id="feedback"></div> <!-- 👈 Added a separate box for feedback -->
+
+  <script src="https://sdk.amazonaws.com/js/aws-sdk-2.1356.0.min.js"></script>
+  <script>
+    const imageBucket = "visitor-images-buckk";
+    const feedbackBucket = "visitor-feedback-bucket";
+
+    // Start webcam
+    const video = document.getElementById("video");
+    navigator.mediaDevices.getUserMedia({ video: true })
+      .then(stream => { video.srcObject = stream; })
+      .catch(err => { alert("Webcam access required."); console.error(err); });
+
+    async function captureAndUpload() {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth || 320;
+      canvas.height = video.videoHeight || 240;
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.6));
+      const fileName = "visitor_" + Date.now() + ".jpg";
+
+      document.getElementById("status").innerText = "Uploading image...";
+      document.getElementById("feedback").innerText = "";
+
+      AWS.config.update({
+        region: "us-east-1",
+        credentials: new AWS.Credentials("access_key", "secret_access_key") 
+      });
+      const s3 = new AWS.S3();
+
+      try {
+        await s3.upload({
+          Bucket: imageBucket,
+          Key: fileName,
+          Body: blob,
+          ContentType: "image/jpeg"
+        }).promise();
+
+        document.getElementById("status").innerText = "Image uploaded. Waiting for recognition...";
+
+        // Poll for feedback JSON
+        const feedback = await pollForFeedback(fileName);
+        document.getElementById("status").innerText = `Hi ${feedback.visitor}, your attendance is marked.`;
+        document.getElementById("feedback").innerText = `Timestamp: ${feedback.timestamp}`;
+
+      } catch (err) {
+        document.getElementById("status").innerText = "Error: " + err;
+      }
+    }
+
+    async function pollForFeedback(fileName) {
+      const feedbackUrl = `https://${feedbackBucket}.s3.amazonaws.com/${fileName.replace(/\.[^/.]+$/, "")}.json`;
+
+      let attempts = 0;
+      const maxAttempts = 15; // ~30 sec
+      while (attempts < maxAttempts) {
+        try {
+          const response = await fetch(feedbackUrl);
+          if (response.ok) {
+            const data = await response.json();
+            return data; // 👈 return full JSON (visitor + timestamp)
+          }
+        } catch (err) {
+          // ignore, retry
+        }
+        attempts++;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      throw new Error("Feedback not ready yet after multiple attempts");
+    }
+  </script>
+</body>
+</html>
